@@ -39,7 +39,7 @@ function isTransientGeminiError(err) {
 /**
  * Retries transient Gemini 503/429 spikes with exponential backoff + jitter.
  */
-async function withGeminiRetry(fn, maxAttempts = 4) {
+async function withGeminiRetry(fn, maxAttempts = 3) {
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
@@ -49,7 +49,7 @@ async function withGeminiRetry(fn, maxAttempts = 4) {
       if (!isTransientGeminiError(err) || attempt === maxAttempts) {
         throw err;
       }
-      const delayMs = 1500 * 2 ** (attempt - 1) + Math.floor(Math.random() * 500);
+      const delayMs = 800 * 2 ** (attempt - 1) + Math.floor(Math.random() * 300);
       console.warn(
         `[Gemini Retry] Attempt ${attempt}/${maxAttempts} failed with transient error. Retrying in ${delayMs}ms...`
       );
@@ -250,12 +250,14 @@ const SUBJECTIVE_EVAL_SCHEMA = {
 /**
  * Waits for an uploaded Gemini file to reach ACTIVE state before inference.
  */
-async function waitForFileActive(ai, fileName) {
-  let current = await ai.files.get({ name: fileName });
+async function waitForFileActive(ai, initialFile) {
+  let current = initialFile;
+  if (current.state === 'ACTIVE') return current;
+
   let attempts = 0;
-  while (current.state === 'PROCESSING' && attempts < 20) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    current = await ai.files.get({ name: fileName });
+  while (current.state === 'PROCESSING' && attempts < 30) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    current = await ai.files.get({ name: current.name });
     attempts += 1;
   }
   if (current.state === 'FAILED') {
@@ -281,7 +283,7 @@ export async function processPdfWithGemini({ filePath, originalName }) {
       },
     });
 
-    const activeFile = await waitForFileActive(ai, uploadedFile.name);
+    const activeFile = await waitForFileActive(ai, uploadedFile);
     const pdfPart = createPartFromUri(activeFile.uri, activeFile.mimeType || 'application/pdf');
 
     const prompt = `You are an expert Computer Science professor preparing students for AKTU / MCA university exams and UGC NET CS competitive exams.
@@ -312,6 +314,7 @@ Otherwise set "isReadable": true and classify the document into one of 3 cases:
           responseMimeType: 'application/json',
           responseSchema: PDF_EXTRACTION_SCHEMA,
           temperature: 0.2,
+          thinkingConfig: { thinkingBudget: 0 },
         },
       })
     );
@@ -331,11 +334,10 @@ Otherwise set "isReadable": true and classify the document into one of 3 cases:
     return parsed;
   } finally {
     if (uploadedFile?.name) {
-      try {
-        await ai.files.delete({ name: uploadedFile.name });
-      } catch (cleanupErr) {
+      // Delete remote Gemini file in background so response isn't delayed
+      void ai.files.delete({ name: uploadedFile.name }).catch((cleanupErr) => {
         console.warn('Warning: failed to delete remote Gemini file:', cleanupErr.message);
-      }
+      });
     }
   }
 }
@@ -379,6 +381,7 @@ ${userPrompt || 'Explain the highlighted snippet clearly in the context of this 
         systemInstruction:
           'You are an encouraging, crystal-clear Computer Science exam tutor helping students prepare for AKTU/MCA university exams and UGC NET CS. Use Markdown with fenced code blocks, complexity analysis, and step-by-step derivations where helpful. Keep explanations focused, accurate, and easy to revise.',
         temperature: 0.35,
+        thinkingConfig: { thinkingBudget: 0 },
       },
     })
   );
@@ -414,6 +417,7 @@ Be fair, rigorous like an AKTU/MCA & UGC NET CS examiner, identify missing techn
         responseMimeType: 'application/json',
         responseSchema: SUBJECTIVE_EVAL_SCHEMA,
         temperature: 0.2,
+        thinkingConfig: { thinkingBudget: 0 },
       },
     })
   );
