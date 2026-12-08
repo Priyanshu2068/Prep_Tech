@@ -1,0 +1,108 @@
+import type {
+  HealthStatus,
+  ProgressSummary,
+  StudySession,
+  SubjectiveEvaluation,
+  TutorMessage,
+} from './types';
+
+async function parseJsonResponse<T>(res: Response): Promise<T> {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message = (data as { error?: string }).error || `Request failed (${res.status})`;
+    const err = new Error(message) as Error & { code?: string; status?: number };
+    err.code = (data as { code?: string }).code;
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+export async function fetchHealth(): Promise<HealthStatus> {
+  const res = await fetch('/api/health');
+  return parseJsonResponse<HealthStatus>(res);
+}
+
+export async function fetchSessions(): Promise<{ sessions: StudySession[] }> {
+  const res = await fetch('/api/sessions');
+  return parseJsonResponse<{ sessions: StudySession[] }>(res);
+}
+
+export async function fetchSessionById(id: string): Promise<{ session: StudySession }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+  return parseJsonResponse<{ session: StudySession }>(res);
+}
+
+export async function deleteSession(id: string): Promise<{ deletedId: string }> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return parseJsonResponse<{ deletedId: string }>(res);
+}
+
+export async function createSampleSession(): Promise<{ session: StudySession }> {
+  const res = await fetch('/api/sessions/sample', { method: 'POST' });
+  return parseJsonResponse<{ session: StudySession }>(res);
+}
+
+export async function uploadPdf(file: File): Promise<{ session: StudySession }> {
+  const formData = new FormData();
+  formData.append('pdf', file);
+  const res = await fetch('/api/upload', {
+    method: 'POST',
+    body: formData,
+  });
+  return parseJsonResponse<{ session: StudySession }>(res);
+}
+
+export async function fetchProgress(): Promise<ProgressSummary> {
+  const res = await fetch('/api/progress');
+  return parseJsonResponse<ProgressSummary>(res);
+}
+
+export async function updateProgress(payload: {
+  questionId: string;
+  sessionId?: string;
+  isCorrect?: boolean;
+  userSelectedOption?: number;
+  userWrittenAnswer?: string;
+  topicTag?: string;
+  isBookmarked?: boolean;
+  score?: number;
+  evaluation?: SubjectiveEvaluation;
+  toggleBookmarkOnly?: boolean;
+}): Promise<{ progress: ProgressSummary }> {
+  const res = await fetch('/api/progress/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<{ progress: ProgressSummary }>(res);
+}
+
+export async function askAiTutor(payload: {
+  selectedText?: string;
+  questionContext?: string;
+  userPrompt: string;
+  sessionId?: string;
+  history?: Pick<TutorMessage, 'role' | 'content'>[];
+}): Promise<{ reply: string }> {
+  const res = await fetch('/api/ask-ai', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<{ reply: string }>(res);
+}
+
+export async function evaluateSubjective(payload: {
+  questionText: string;
+  modelAnswer: string;
+  userAnswer: string;
+  rubricPoints?: string[];
+}): Promise<{ evaluation: SubjectiveEvaluation }> {
+  const res = await fetch('/api/evaluate-subjective', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse<{ evaluation: SubjectiveEvaluation }>(res);
+}
