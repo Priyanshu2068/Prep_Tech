@@ -12,6 +12,20 @@ function apiUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
 
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    const isNetworkErr = err instanceof TypeError;
+    if (isNetworkErr) {
+      throw new Error(
+        'Could not reach the backend server (network/CORS error or Render free tier is waking up — wait ~30s and retry).'
+      );
+    }
+    throw err;
+  }
+}
+
 async function parseJsonResponse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -25,34 +39,34 @@ async function parseJsonResponse<T>(res: Response): Promise<T> {
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
-  const res = await fetch(apiUrl('/api/health'));
+  const res = await apiFetch(apiUrl('/api/health'));
   return parseJsonResponse<HealthStatus>(res);
 }
 
 export async function fetchSessions(): Promise<{ sessions: StudySession[] }> {
-  const res = await fetch(apiUrl('/api/sessions'));
+  const res = await apiFetch(apiUrl('/api/sessions'));
   return parseJsonResponse<{ sessions: StudySession[] }>(res);
 }
 
 export async function fetchSessionById(id: string): Promise<{ session: StudySession }> {
-  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`));
+  const res = await apiFetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`));
   return parseJsonResponse<{ session: StudySession }>(res);
 }
 
 export async function deleteSession(id: string): Promise<{ deletedId: string }> {
-  const res = await fetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`), { method: 'DELETE' });
+  const res = await apiFetch(apiUrl(`/api/sessions/${encodeURIComponent(id)}`), { method: 'DELETE' });
   return parseJsonResponse<{ deletedId: string }>(res);
 }
 
 export async function createSampleSession(): Promise<{ session: StudySession }> {
-  const res = await fetch(apiUrl('/api/sessions/sample'), { method: 'POST' });
+  const res = await apiFetch(apiUrl('/api/sessions/sample'), { method: 'POST' });
   return parseJsonResponse<{ session: StudySession }>(res);
 }
 
 export async function uploadPdf(file: File): Promise<{ session: StudySession }> {
   const formData = new FormData();
   formData.append('pdf', file);
-  const res = await fetch(apiUrl('/api/upload'), {
+  const res = await apiFetch(apiUrl('/api/upload'), {
     method: 'POST',
     body: formData,
   });
@@ -60,7 +74,7 @@ export async function uploadPdf(file: File): Promise<{ session: StudySession }> 
 }
 
 export async function fetchProgress(): Promise<ProgressSummary> {
-  const res = await fetch(apiUrl('/api/progress'));
+  const res = await apiFetch(apiUrl('/api/progress'));
   return parseJsonResponse<ProgressSummary>(res);
 }
 
@@ -76,7 +90,7 @@ export async function updateProgress(payload: {
   evaluation?: SubjectiveEvaluation;
   toggleBookmarkOnly?: boolean;
 }): Promise<{ progress: ProgressSummary }> {
-  const res = await fetch(apiUrl('/api/progress/update'), {
+  const res = await apiFetch(apiUrl('/api/progress/update'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -91,7 +105,7 @@ export async function askAiTutor(payload: {
   sessionId?: string;
   history?: Pick<TutorMessage, 'role' | 'content'>[];
 }): Promise<{ reply: string }> {
-  const res = await fetch(apiUrl('/api/ask-ai'), {
+  const res = await apiFetch(apiUrl('/api/ask-ai'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -105,7 +119,7 @@ export async function evaluateSubjective(payload: {
   userAnswer: string;
   rubricPoints?: string[];
 }): Promise<{ evaluation: SubjectiveEvaluation }> {
-  const res = await fetch(apiUrl('/api/evaluate-subjective'), {
+  const res = await apiFetch(apiUrl('/api/evaluate-subjective'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

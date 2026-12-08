@@ -27,7 +27,7 @@ await fs.mkdir(UPLOADS_DIR, { recursive: true });
 const app = express();
 const allowedOrigins = (process.env.CLIENT_ORIGIN || '')
   .split(',')
-  .map((o) => o.trim())
+  .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
 
 app.use(
