@@ -70,3 +70,27 @@ npm run build
 - **Subjective Writing & AI Grading (`POST /api/evaluate-subjective`):** Multi-line editor with word/character counter, score out of 10, missing keywords, misconceptions, critique, and collapsible model answer.
 - **Highlight-to-Ask Floating Popover + Persistent AI Tutor Drawer (`POST /api/ask-ai`):** Select any text inside a question or explanation to trigger the floating **✨ Ask Gemini** popover and attach context directly into the AI Tutor Drawer.
 - **Local Persistence & Review Queue (`GET /api/progress`, `POST /api/progress/update`):** Persists sessions, answers, bookmarks, topic mastery, and a **Practice Weak / Wrong Questions** queue in `server/data/db.json`.
+
+---
+
+## Split Deployment Guide (Vercel/Netlify + Render/Railway)
+
+### 1. Deploy Backend (`/server`) on Render or Railway
+
+1. Create a new **Web Service** connected to `https://github.com/Priyanshu2068/Prep_Tech.git`.
+2. Set **Root Directory** to `server` (or use `render.yaml` Blueprint on Render).
+3. Set **Build Command** to `npm install` and **Start Command** to `npm start`.
+4. Add Environment Variables:
+   - `GEMINI_API_KEY`: Your Google Gemini API key
+   - `CLIENT_ORIGIN`: Your deployed frontend URL (e.g. `https://prep-tech.vercel.app`) — leave blank initially and update once frontend is deployed
+   - *(Optional)* Attach a persistent disk/volume (e.g. `/var/data`) and set `DATA_DIR=/var/data` so `db.json` survives redeploys.
+5. Verify `<backend-url>/api/health` returns `{ "ok": true, "hasApiKey": true, "model": "gemini-2.5-flash" }`.
+
+### 2. Deploy Frontend (`/client`) on Vercel or Netlify
+
+1. Import the same GitHub repository on **Vercel** or **Netlify**.
+2. Set **Root Directory** to `client`.
+3. Set **Build Command** to `npm run build` and **Output Directory** to `dist`.
+4. Add Environment Variable:
+   - `VITE_API_URL`: Your deployed backend URL without a trailing slash (e.g. `https://preptech-cs-api.onrender.com`)
+5. Deploy, then copy your frontend URL into `CLIENT_ORIGIN` on the backend service.

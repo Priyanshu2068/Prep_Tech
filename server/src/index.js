@@ -25,7 +25,16 @@ const PORT = Number(process.env.PORT) || 5000;
 await fs.mkdir(UPLOADS_DIR, { recursive: true });
 
 const app = express();
-app.use(cors());
+const allowedOrigins = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: allowedOrigins.length > 0 ? allowedOrigins : true,
+  })
+);
 app.use(express.json({ limit: '2mb' }));
 
 const upload = multer({
