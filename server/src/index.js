@@ -13,6 +13,7 @@ import {
   UnreadablePdfError,
   askAiTutor,
   evaluateSubjectiveAnswer,
+  formatGeminiError,
   processPdfWithGemini,
 } from './services/gemini.js';
 import { computeProgressSummary } from './services/progress.js';
@@ -73,10 +74,16 @@ function handleApiError(res, err) {
     });
   }
   const message = err?.message || 'An unexpected server error occurred.';
-  const status = message.includes('Only PDF files') ? 400 : 500;
-  return res.status(status).json({
-    error: message,
-    code: status === 400 ? 'INVALID_FILE_TYPE' : 'INTERNAL_ERROR',
+  if (message.includes('Only PDF files')) {
+    return res.status(400).json({
+      error: message,
+      code: 'INVALID_FILE_TYPE',
+    });
+  }
+  const formatted = formatGeminiError(err);
+  return res.status(formatted.statusCode).json({
+    error: formatted.message,
+    code: formatted.code,
   });
 }
 

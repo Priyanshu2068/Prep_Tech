@@ -2,6 +2,87 @@ import { GoogleGenAI, Type, createPartFromUri } from '@google/genai';
 
 export const GEMINI_MODEL = 'gemini-2.5-flash';
 
+const TRANSIENT_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
+
+function extractErrorDetails(err) {
+  const status = err?.status ?? err?.statusCode ?? err?.code;
+  const rawMsg = typeof err?.message === 'string' ? err.message : '';
+
+  try {
+    if (rawMsg.trim().startsWith('{')) {
+      const parsed = JSON.parse(rawMsg);
+      const inner = parsed?.error || parsed;
+      return {
+        status: Number(inner?.code) || Number(status) || 500,
+        apiStatus: inner?.status || '',
+        message: inner?.message || rawMsg,
+      };
+    }
+  } catch {
+    // Fall back to raw error fields
+  }
+
+  return {
+    status: Number(status) || 500,
+    apiStatus: '',
+    message: rawMsg || 'Unexpected Gemini API error.',
+  };
+}
+
+function isTransientGeminiError(err) {
+  const { status, apiStatus, message } = extractErrorDetails(err);
+  if (TRANSIENT_STATUS_CODES.has(status)) return true;
+  if (['UNAVAILABLE', 'RESOURCE_EXHAUSTED', 'INTERNAL'].includes(apiStatus)) return true;
+  return /high demand|overloaded|temporarily unavailable|rate limit|quota/i.test(message);
+}
+
+/**
+ * Retries transient Gemini 503/429 spikes with exponential backoff + jitter.
+ */
+async function withGeminiRetry(fn, maxAttempts = 4) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (!isTransientGeminiError(err) || attempt === maxAttempts) {
+        throw err;
+      }
+      const delayMs = 1500 * 2 ** (attempt - 1) + Math.floor(Math.random() * 500);
+      console.warn(
+        `[Gemini Retry] Attempt ${attempt}/${maxAttempts} failed with transient error. Retrying in ${delayMs}ms...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
+export function formatGeminiError(err) {
+  const { status, apiStatus, message } = extractErrorDetails(err);
+  if (status === 503 || apiStatus === 'UNAVAILABLE' || /high demand/i.test(message)) {
+    return {
+      statusCode: 503,
+      code: 'GEMINI_UNAVAILABLE',
+      message:
+        'Gemini 2.5 Flash is temporarily experiencing high demand on Google servers. Please try again in a few seconds.',
+    };
+  }
+  if (status === 429 || apiStatus === 'RESOURCE_EXHAUSTED') {
+    return {
+      statusCode: 429,
+      code: 'GEMINI_RATE_LIMITED',
+      message: 'Gemini API rate limit or quota exceeded. Please wait a moment and try again.',
+    };
+  }
+  return {
+    statusCode: status >= 400 && status < 600 ? status : 500,
+    code: 'GEMINI_ERROR',
+    message,
+  };
+}
+
 export class MissingApiKeyError extends Error {
   constructor() {
     super(
@@ -223,15 +304,17 @@ Otherwise set "isReadable": true and classify the document into one of 3 cases:
    - Extract the key topics and generate 6-10 high-yield, exam-oriented questions strictly grounded in the document: a mix of MCQs (type: "MCQ") and Descriptive questions (type: "SUBJECTIVE") appropriate for AKTU/MCA and UGC NET CS.
    - Ensure every generated MCQ has 4 options, exact correctOptionIndex, and shortExplanation; and every SUBJECTIVE question has modelAnswer and rubricPoints.`;
 
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
-      contents: [pdfPart, prompt],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: PDF_EXTRACTION_SCHEMA,
-        temperature: 0.2,
-      },
-    });
+    const response = await withGeminiRetry(() =>
+      ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: [pdfPart, prompt],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: PDF_EXTRACTION_SCHEMA,
+          temperature: 0.2,
+        },
+      })
+    );
 
     const rawText = response.text;
     if (!rawText) {
@@ -288,15 +371,17 @@ export async function askAiTutor({ selectedText, questionContext, userPrompt, se
 ${recentHistory ? `Recent Conversation:\n${recentHistory}\n\n` : ''}Student Request:
 ${userPrompt || 'Explain the highlighted snippet clearly in the context of this Computer Science question.'}`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: prompt,
-    config: {
-      systemInstruction:
-        'You are an encouraging, crystal-clear Computer Science exam tutor helping students prepare for AKTU/MCA university exams and UGC NET CS. Use Markdown with fenced code blocks, complexity analysis, and step-by-step derivations where helpful. Keep explanations focused, accurate, and easy to revise.',
-      temperature: 0.35,
-    },
-  });
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction:
+          'You are an encouraging, crystal-clear Computer Science exam tutor helping students prepare for AKTU/MCA university exams and UGC NET CS. Use Markdown with fenced code blocks, complexity analysis, and step-by-step derivations where helpful. Keep explanations focused, accurate, and easy to revise.',
+        temperature: 0.35,
+      },
+    })
+  );
 
   return response.text || 'I could not generate an explanation. Please try rephrasing your question.';
 }
@@ -321,15 +406,17 @@ ${userAnswer}
 
 Be fair, rigorous like an AKTU/MCA & UGC NET CS examiner, identify missing technical keywords, highlight any misconceptions, give constructive feedback, and write a clean improved full-marks version.`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: prompt,
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: SUBJECTIVE_EVAL_SCHEMA,
-      temperature: 0.2,
-    },
-  });
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: GEMINI_MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: SUBJECTIVE_EVAL_SCHEMA,
+        temperature: 0.2,
+      },
+    })
+  );
 
   const rawText = response.text;
   if (!rawText) {
