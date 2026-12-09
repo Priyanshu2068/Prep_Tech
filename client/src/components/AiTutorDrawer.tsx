@@ -9,7 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { askAiTutor } from '../api';
-import type { Question, TutorMessage } from '../types';
+import type { BackendStatus, Question, TutorMessage } from '../types';
 import { MarkdownContent } from './MarkdownContent';
 
 interface AiTutorDrawerProps {
@@ -20,7 +20,7 @@ interface AiTutorDrawerProps {
   activeQuestion: Question | null;
   attachedSnippet: string;
   onClearSnippet: () => void;
-  hasApiKey: boolean;
+  backendStatus: BackendStatus;
 }
 
 const QUICK_CHIPS = [
@@ -37,7 +37,7 @@ export function AiTutorDrawer({
   activeQuestion,
   attachedSnippet,
   onClearSnippet,
-  hasApiKey,
+  backendStatus,
 }: AiTutorDrawerProps) {
   const [messages, setMessages] = useState<TutorMessage[]>([]);
   const [input, setInput] = useState('');
@@ -152,7 +152,7 @@ export function AiTutorDrawer({
       </div>
 
       {/* API Key Notice */}
-      {!hasApiKey && (
+      {backendStatus === 'missing_key' && (
         <div className="mx-4 mt-3 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
           <span>

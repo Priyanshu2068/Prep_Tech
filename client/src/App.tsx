@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   Cpu,
   GraduationCap,
+  Loader2,
   Moon,
   Sparkles,
   Sun,
@@ -17,6 +18,7 @@ import { AiTutorDrawer } from './components/AiTutorDrawer';
 import { Dashboard } from './components/Dashboard';
 import { PracticeArena } from './components/PracticeArena';
 import type {
+  BackendStatus,
   HealthStatus,
   ProgressSummary,
   Question,
@@ -49,6 +51,7 @@ export function App() {
     hasApiKey: false,
     model: 'gemini-2.5-flash',
   });
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>('checking');
   const [progress, setProgress] = useState<ProgressSummary | null>(() => readCachedProgress());
   const [activeSession, setActiveSession] = useState<StudySession | null>(null);
   const [isStreamingSession, setIsStreamingSession] = useState(false);
@@ -82,20 +85,30 @@ export function App() {
   }, []);
 
   const loadInitialData = useCallback(async () => {
-    try {
-      const [healthRes, progressRes] = await Promise.all([
-        fetchHealth().catch(() => null),
-        fetchProgress().catch(() => null),
-      ]);
-      if (healthRes) setHealth(healthRes);
-      if (progressRes) saveProgress(progressRes);
-    } catch (err) {
-      console.error('Failed to initialize app data:', err);
+    setBackendStatus('checking');
+    const maxAttempts = 10;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const healthRes = await fetchHealth();
+        setHealth(healthRes);
+        setBackendStatus(healthRes.hasApiKey ? 'ready' : 'missing_key');
+
+        const progressRes = await fetchProgress().catch(() => null);
+        if (progressRes) saveProgress(progressRes);
+        return;
+      } catch {
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, 4000));
+        }
+      }
     }
+
+    setBackendStatus('unreachable');
   }, [saveProgress]);
 
   useEffect(() => {
-    loadInitialData();
+    void loadInitialData();
   }, [loadInitialData]);
 
   const handleOpenSession = async (sessionId: string) => {
@@ -207,19 +220,32 @@ export function App() {
           </button>
 
           <div className="flex items-center gap-2 sm:gap-2.5">
-            {/* Gemini status pill */}
-            <div
-              className={`hidden md:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                health.hasApiKey
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                  : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-              }`}
-            >
-              <Cpu className="h-3 w-3" />
-              <span>
-                {health.hasApiKey ? `${health.model} Ready` : 'API Key Missing'}
-              </span>
-            </div>
+            {/* Gemini / Backend status pill */}
+            {backendStatus === 'checking' ? (
+              <div className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-1 text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>Waking Backend...</span>
+              </div>
+            ) : backendStatus === 'ready' ? (
+              <div className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <Cpu className="h-3 w-3" />
+                <span>{health.model} Ready</span>
+              </div>
+            ) : backendStatus === 'missing_key' ? (
+              <div className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                <Cpu className="h-3 w-3" />
+                <span>API Key Missing</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void loadInitialData()}
+                className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 px-2.5 py-1 text-[11px] font-medium text-rose-700 dark:text-rose-300 transition cursor-pointer"
+              >
+                <Cpu className="h-3 w-3" />
+                <span>Backend Offline • Retry</span>
+              </button>
+            )}
 
             {/* Theme toggle */}
             <button
@@ -256,7 +282,8 @@ export function App() {
       >
         {view === 'dashboard' ? (
           <Dashboard
-            hasApiKey={health.hasApiKey}
+            backendStatus={backendStatus}
+            onRetryBackend={() => void loadInitialData()}
             progress={progress}
             onSessionCreated={handleSessionCreated}
             onStreamSessionReady={handleStreamSessionReady}
@@ -294,7 +321,7 @@ export function App() {
         activeQuestion={activeQuestion}
         attachedSnippet={attachedSnippet}
         onClearSnippet={() => setAttachedSnippet('')}
-        hasApiKey={health.hasApiKey}
+        backendStatus={backendStatus}
       />
     </div>
   );

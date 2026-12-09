@@ -10,11 +10,12 @@ import {
   Target,
   Trash2,
 } from 'lucide-react';
-import type { DocumentType, ProgressSummary, StudySession } from '../types';
+import type { BackendStatus, DocumentType, ProgressSummary, StudySession } from '../types';
 import { PdfUploader } from './PdfUploader';
 
 interface DashboardProps {
-  hasApiKey: boolean;
+  backendStatus: BackendStatus;
+  onRetryBackend: () => void;
   progress: ProgressSummary | null;
   onSessionCreated: (session: StudySession) => void;
   onStreamSessionReady?: (session: StudySession) => void;
@@ -42,7 +43,8 @@ const DOC_TYPE_LABEL: Record<DocumentType, { label: string; color: string }> = {
 };
 
 export function Dashboard({
-  hasApiKey,
+  backendStatus,
+  onRetryBackend,
   progress,
   onSessionCreated,
   onStreamSessionReady,
@@ -112,7 +114,8 @@ export function Dashboard({
 
       {/* PDF Uploader */}
       <PdfUploader
-        hasApiKey={hasApiKey}
+        backendStatus={backendStatus}
+        onRetryBackend={onRetryBackend}
         onSessionCreated={onSessionCreated}
         onStreamSessionReady={onStreamSessionReady}
         onStreamQuestionsAdded={onStreamQuestionsAdded}

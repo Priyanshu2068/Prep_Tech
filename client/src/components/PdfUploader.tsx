@@ -8,10 +8,11 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { createSampleSession, uploadPdfStream } from '../api';
-import type { MultiAgentStatus, StudySession } from '../types';
+import type { BackendStatus, MultiAgentStatus, StudySession } from '../types';
 
 interface PdfUploaderProps {
-  hasApiKey: boolean;
+  backendStatus: BackendStatus;
+  onRetryBackend: () => void;
   onSessionCreated: (session: StudySession) => void;
   onStreamSessionReady?: (session: StudySession) => void;
   onStreamQuestionsAdded?: (session: StudySession) => void;
@@ -22,7 +23,8 @@ interface PdfUploaderProps {
 type UploadStage = 'idle' | 'uploading' | 'analyzing';
 
 export function PdfUploader({
-  hasApiKey,
+  backendStatus,
+  onRetryBackend,
   onSessionCreated,
   onStreamSessionReady,
   onStreamQuestionsAdded,
@@ -131,12 +133,39 @@ export function PdfUploader({
         </button>
       </div>
 
-      {!hasApiKey && (
+      {backendStatus === 'checking' && (
+        <div className="mb-4 flex items-center gap-2.5 rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-4 py-3 text-xs sm:text-sm text-indigo-700 dark:text-indigo-300">
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+          <span>
+            Waking up the Render backend server (free tier takes ~20–40s after idle)...
+          </span>
+        </div>
+      )}
+
+      {backendStatus === 'unreachable' && (
+        <div className="mb-4 flex items-center justify-between gap-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs sm:text-sm text-rose-700 dark:text-rose-300">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>
+              Could not reach the backend server yet. If Render is still starting up, wait a few seconds and retry.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onRetryBackend}
+            className="shrink-0 rounded-lg bg-rose-600 hover:bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      )}
+
+      {backendStatus === 'missing_key' && (
         <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs sm:text-sm text-amber-800 dark:text-amber-300">
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
           <div>
             <span className="font-semibold">GEMINI_API_KEY is not configured.</span> Add your key to{' '}
-            <code className="font-mono rounded bg-amber-500/15 px-1 py-0.5">server/.env</code> and restart the backend to enable PDF analysis. You can still test the full arena using{' '}
+            <code className="font-mono rounded bg-amber-500/15 px-1 py-0.5">server/.env</code> (or Render Environment Variables) and restart the backend to enable PDF analysis. You can still test the full arena using{' '}
             <strong>Load Sample CS Paper</strong>.
           </div>
         </div>

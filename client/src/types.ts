@@ -97,6 +97,8 @@ export interface HealthStatus {
   model: string;
 }
 
+export type BackendStatus = 'checking' | 'ready' | 'missing_key' | 'unreachable';
+
 export interface TutorMessage {
   id: string;
   role: 'user' | 'assistant';
