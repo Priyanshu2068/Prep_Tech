@@ -7,27 +7,40 @@ import {
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
-import { createSampleSession, uploadPdf } from '../api';
-import type { StudySession } from '../types';
+import { createSampleSession, uploadPdfStream } from '../api';
+import type { MultiAgentStatus, StudySession } from '../types';
 
 interface PdfUploaderProps {
   hasApiKey: boolean;
   onSessionCreated: (session: StudySession) => void;
+  onStreamSessionReady?: (session: StudySession) => void;
+  onStreamQuestionsAdded?: (session: StudySession) => void;
+  onStreamComplete?: (session: StudySession) => void;
+  onStreamError?: () => void;
 }
 
 type UploadStage = 'idle' | 'uploading' | 'analyzing';
 
-export function PdfUploader({ hasApiKey, onSessionCreated }: PdfUploaderProps) {
+export function PdfUploader({
+  hasApiKey,
+  onSessionCreated,
+  onStreamSessionReady,
+  onStreamQuestionsAdded,
+  onStreamComplete,
+  onStreamError,
+}: PdfUploaderProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [stage, setStage] = useState<UploadStage>('idle');
   const [selectedFileName, setSelectedFileName] = useState('');
+  const [agentStatus, setAgentStatus] = useState<MultiAgentStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isLoadingSample, setIsLoadingSample] = useState(false);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
     setError(null);
+    setAgentStatus(null);
 
     if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
       setError('Please select a valid PDF (.pdf) file.');
@@ -37,20 +50,40 @@ export function PdfUploader({ hasApiKey, onSessionCreated }: PdfUploaderProps) {
     setSelectedFileName(file.name);
     setStage('uploading');
 
-    // Transition UI stage message cleanly while the backend uploads to Gemini File API and extracts JSON
     const stageTimer = window.setTimeout(() => {
       setStage((curr) => (curr === 'uploading' ? 'analyzing' : curr));
-    }, 1400);
+    }, 900);
+
+    let openedEarly = false;
 
     try {
-      const { session } = await uploadPdf(file);
-      onSessionCreated(session);
+      const finalSession = await uploadPdfStream(file, {
+        onStatus: (status) => {
+          setStage('analyzing');
+          setAgentStatus(status);
+        },
+        onSessionReady: (session) => {
+          openedEarly = true;
+          onStreamSessionReady?.(session);
+        },
+        onQuestionsAdded: (session) => {
+          onStreamQuestionsAdded?.(session);
+        },
+        onComplete: (session) => {
+          onStreamComplete?.(session);
+        },
+      });
+      if (!openedEarly) {
+        onSessionCreated(finalSession);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'PDF processing failed.';
       setError(msg);
+      onStreamError?.();
     } finally {
       window.clearTimeout(stageTimer);
       setStage('idle');
+      setAgentStatus(null);
       if (inputRef.current) inputRef.current.value = '';
     }
   };
@@ -157,36 +190,62 @@ export function PdfUploader({ hasApiKey, onSessionCreated }: PdfUploaderProps) {
               <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 {stage === 'uploading'
                   ? 'Uploading PDF...'
-                  : 'Analyzing content & generating questions...'}
+                  : agentStatus
+                    ? `Running ${agentStatus.totalAgents} parallel AI ${agentStatus.totalAgents === 1 ? 'agent' : 'agents'} across ${agentStatus.totalPages} pages...`
+                    : 'Splitting PDF & launching parallel AI agents...'}
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
                 {selectedFileName}
               </p>
             </div>
 
-            {/* Stage indicator pills */}
-            <div className="flex items-center justify-center gap-2 text-[11px]">
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${
-                  stage === 'uploading'
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                }`}
-              >
-                {stage === 'analyzing' && <CheckCircle2 className="h-3 w-3" />}
-                1. Uploading PDF
-              </span>
-              <span className="text-slate-400">→</span>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${
-                  stage === 'analyzing'
-                    ? 'bg-indigo-600 text-white'
-                    : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
-                }`}
-              >
-                2. Analyzing & Generating
-              </span>
-            </div>
+            {/* Parallel Multi-Agent Status Chips */}
+            {agentStatus ? (
+              <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+                {agentStatus.agents.map((agent) => (
+                  <span
+                    key={agent.index}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium border ${
+                      agent.status === 'done'
+                        ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                        : agent.status === 'failed'
+                          ? 'border-rose-500/30 bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                          : 'border-indigo-500/30 bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                    }`}
+                  >
+                    {agent.status === 'done' && <CheckCircle2 className="h-3 w-3" />}
+                    {agent.status === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
+                    <span>
+                      Agent {agent.index + 1} (p.{agent.startPage}
+                      {agent.endPage > agent.startPage ? `-${agent.endPage}` : ''})
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <div className="flex items-center justify-center gap-2 text-[11px]">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${
+                    stage === 'uploading'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {stage === 'analyzing' && <CheckCircle2 className="h-3 w-3" />}
+                  1. Uploading PDF
+                </span>
+                <span className="text-slate-400">→</span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium ${
+                    stage === 'analyzing'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  2. Parallel Agents
+                </span>
+              </div>
+            )}
           </div>
         ) : (
           <>

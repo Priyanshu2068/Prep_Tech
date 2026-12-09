@@ -17,6 +17,10 @@ interface DashboardProps {
   hasApiKey: boolean;
   progress: ProgressSummary | null;
   onSessionCreated: (session: StudySession) => void;
+  onStreamSessionReady?: (session: StudySession) => void;
+  onStreamQuestionsAdded?: (session: StudySession) => void;
+  onStreamComplete?: (session: StudySession) => void;
+  onStreamError?: () => void;
   onOpenSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
   onStartReviewQueue: () => void;
@@ -41,6 +45,10 @@ export function Dashboard({
   hasApiKey,
   progress,
   onSessionCreated,
+  onStreamSessionReady,
+  onStreamQuestionsAdded,
+  onStreamComplete,
+  onStreamError,
   onOpenSession,
   onDeleteSession,
   onStartReviewQueue,
@@ -103,7 +111,14 @@ export function Dashboard({
       </div>
 
       {/* PDF Uploader */}
-      <PdfUploader hasApiKey={hasApiKey} onSessionCreated={onSessionCreated} />
+      <PdfUploader
+        hasApiKey={hasApiKey}
+        onSessionCreated={onSessionCreated}
+        onStreamSessionReady={onStreamSessionReady}
+        onStreamQuestionsAdded={onStreamQuestionsAdded}
+        onStreamComplete={onStreamComplete}
+        onStreamError={onStreamError}
+      />
 
       {/* Weak / Review Queue Banner */}
       {reviewQueue.length > 0 && (

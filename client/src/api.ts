@@ -1,5 +1,7 @@
 import type {
+  AgentWorkerStatus,
   HealthStatus,
+  MultiAgentStatus,
   ProgressSummary,
   StudySession,
   SubjectiveEvaluation,
@@ -71,6 +73,120 @@ export async function uploadPdf(file: File): Promise<{ session: StudySession }> 
     body: formData,
   });
   return parseJsonResponse<{ session: StudySession }>(res);
+}
+
+export interface UploadStreamHandlers {
+  onStatus?: (status: MultiAgentStatus) => void;
+  onSessionReady?: (session: StudySession) => void;
+  onQuestionsAdded?: (session: StudySession) => void;
+  onComplete?: (session: StudySession) => void;
+}
+
+/**
+ * Streams multi-agent PDF processing progress and progressive question batches via SSE.
+ */
+export async function uploadPdfStream(
+  file: File,
+  handlers: UploadStreamHandlers
+): Promise<StudySession> {
+  const formData = new FormData();
+  formData.append('pdf', file);
+
+  const res = await apiFetch(apiUrl('/api/upload/stream'), {
+    method: 'POST',
+    body: formData,
+  });
+
+  if (!res.ok) {
+    await parseJsonResponse(res);
+  }
+
+  if (!res.body) {
+    throw new Error('Streaming is not supported in this browser.');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let agentState: MultiAgentStatus | null = null;
+  let finalSession: StudySession | null = null;
+
+  const processEventBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
+
+    for (const line of lines) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (dataLines.length === 0) return;
+    const payload = JSON.parse(dataLines.join('\n'));
+
+    if (eventName === 'status') {
+      if (payload.phase === 'agents_started') {
+        agentState = {
+          totalPages: payload.totalPages,
+          totalAgents: payload.totalAgents,
+          agents: payload.agents,
+        };
+        handlers.onStatus?.(agentState);
+      } else if (
+        (payload.phase === 'agent_done' || payload.phase === 'agent_failed') &&
+        agentState
+      ) {
+        const updatedAgents: AgentWorkerStatus[] = agentState.agents.map((a) =>
+          a.index === payload.agentIndex
+            ? {
+                ...a,
+                status: payload.status,
+                questionCount: payload.questionCount ?? a.questionCount,
+              }
+            : a
+        );
+        agentState = { ...agentState, agents: updatedAgents };
+        handlers.onStatus?.(agentState);
+      }
+    } else if (eventName === 'session_ready') {
+      finalSession = payload.session;
+      handlers.onSessionReady?.(payload.session);
+    } else if (eventName === 'questions_added') {
+      finalSession = payload.session;
+      handlers.onQuestionsAdded?.(payload.session);
+    } else if (eventName === 'complete') {
+      finalSession = payload.session;
+      handlers.onComplete?.(payload.session);
+    } else if (eventName === 'error') {
+      throw new Error(payload.error || 'PDF processing failed.');
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() || '';
+    for (const block of blocks) {
+      if (block.trim()) {
+        processEventBlock(block);
+      }
+    }
+  }
+
+  if (buffer.trim()) {
+    processEventBlock(buffer);
+  }
+
+  if (!finalSession) {
+    throw new Error('PDF processing ended before producing questions.');
+  }
+  return finalSession;
 }
 
 export async function fetchProgress(): Promise<ProgressSummary> {

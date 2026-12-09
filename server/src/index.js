@@ -14,8 +14,8 @@ import {
   askAiTutor,
   evaluateSubjectiveAnswer,
   formatGeminiError,
-  processPdfWithGemini,
 } from './services/gemini.js';
+import { processPdfMultiAgent } from './services/pdfAgents.js';
 import { computeProgressSummary } from './services/progress.js';
 import { createSampleSession } from './services/sampleSession.js';
 
@@ -156,7 +156,38 @@ app.post('/api/sessions/sample', async (_req, res, next) => {
   }
 });
 
-// Smart PDF ingestion via Gemini File API + Structured Outputs
+function buildSessionFromParsed({ sessionId, originalName, parsed, createdAt }) {
+  const now = new Date().toISOString();
+  const normalizedQuestions = (parsed.questions || []).map((q, index) => ({
+    id: `${sessionId}-${q.idKey || `q-${index + 1}`}`,
+    type: q.type === 'SUBJECTIVE' ? 'SUBJECTIVE' : 'MCQ',
+    topicTag: q.topicTag || parsed.detectedTopics?.[0] || 'Computer Science',
+    difficulty: ['Easy', 'Medium', 'Hard'].includes(q.difficulty) ? q.difficulty : 'Medium',
+    questionText: q.questionText,
+    options: q.type === 'MCQ' ? (q.options || []).slice(0, 4) : [],
+    correctOptionIndex:
+      q.type === 'MCQ' && typeof q.correctOptionIndex === 'number'
+        ? Math.max(0, Math.min(3, q.correctOptionIndex))
+        : -1,
+    shortExplanation: q.shortExplanation || '',
+    modelAnswer: q.modelAnswer || '',
+    rubricPoints: Array.isArray(q.rubricPoints) ? q.rubricPoints : [],
+  }));
+
+  return {
+    id: sessionId,
+    title: parsed.title || originalName.replace(/\.pdf$/i, ''),
+    fileName: originalName,
+    documentType: parsed.documentType,
+    detectedTopics: Array.isArray(parsed.detectedTopics) ? parsed.detectedTopics : [],
+    summary: parsed.summary || '',
+    questions: normalizedQuestions,
+    createdAt: createdAt || now,
+    updatedAt: now,
+  };
+}
+
+// Smart PDF ingestion via Parallel Multi-Agent pipeline
 app.post('/api/upload', upload.single('pdf'), async (req, res) => {
   const uploadedFile = req.file;
   try {
@@ -171,41 +202,17 @@ app.post('/api/upload', upload.single('pdf'), async (req, res) => {
       throw new UnreadablePdfError('The uploaded PDF file is empty (0 bytes).');
     }
 
-    const parsed = await processPdfWithGemini({
+    const parsed = await processPdfMultiAgent({
       filePath: uploadedFile.path,
       originalName: uploadedFile.originalname,
     });
 
     const sessionId = crypto.randomUUID();
-    const now = new Date().toISOString();
-
-    const normalizedQuestions = parsed.questions.map((q, index) => ({
-      id: `${sessionId}-q-${index + 1}`,
-      type: q.type === 'SUBJECTIVE' ? 'SUBJECTIVE' : 'MCQ',
-      topicTag: q.topicTag || parsed.detectedTopics?.[0] || 'Computer Science',
-      difficulty: ['Easy', 'Medium', 'Hard'].includes(q.difficulty) ? q.difficulty : 'Medium',
-      questionText: q.questionText,
-      options: q.type === 'MCQ' ? (q.options || []).slice(0, 4) : [],
-      correctOptionIndex:
-        q.type === 'MCQ' && typeof q.correctOptionIndex === 'number'
-          ? Math.max(0, Math.min(3, q.correctOptionIndex))
-          : -1,
-      shortExplanation: q.shortExplanation || '',
-      modelAnswer: q.modelAnswer || '',
-      rubricPoints: Array.isArray(q.rubricPoints) ? q.rubricPoints : [],
-    }));
-
-    const session = {
-      id: sessionId,
-      title: parsed.title || uploadedFile.originalname.replace(/\.pdf$/i, ''),
-      fileName: uploadedFile.originalname,
-      documentType: parsed.documentType,
-      detectedTopics: Array.isArray(parsed.detectedTopics) ? parsed.detectedTopics : [],
-      summary: parsed.summary || '',
-      questions: normalizedQuestions,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const session = buildSessionFromParsed({
+      sessionId,
+      originalName: uploadedFile.originalname,
+      parsed,
+    });
 
     const db = await getDb();
     db.data.sessions.unshift(session);
@@ -214,6 +221,115 @@ app.post('/api/upload', upload.single('pdf'), async (req, res) => {
     res.status(201).json({ session });
   } catch (err) {
     handleApiError(res, err);
+  } finally {
+    if (uploadedFile?.path) {
+      await fs.unlink(uploadedFile.path).catch(() => {});
+    }
+  }
+});
+
+// Progressive SSE PDF ingestion via Parallel Multi-Agent pipeline
+app.post('/api/upload/stream', upload.single('pdf'), async (req, res) => {
+  const uploadedFile = req.file;
+
+  const sendSse = (event, data) => {
+    if (res.writableEnded) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    if (!uploadedFile) {
+      return res.status(400).json({
+        error: 'No PDF file was uploaded. Please attach a .pdf file under field name "pdf".',
+        code: 'NO_FILE',
+      });
+    }
+
+    if (uploadedFile.size === 0) {
+      throw new UnreadablePdfError('The uploaded PDF file is empty (0 bytes).');
+    }
+
+    if (!hasConfiguredApiKey()) {
+      throw new MissingApiKeyError();
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sessionId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    let currentSession = null;
+
+    const finalParsed = await processPdfMultiAgent({
+      filePath: uploadedFile.path,
+      originalName: uploadedFile.originalname,
+      onStatus: (statusPayload) => {
+        sendSse('status', statusPayload);
+      },
+      onPartialReady: async (partialParsed) => {
+        currentSession = buildSessionFromParsed({
+          sessionId,
+          originalName: uploadedFile.originalname,
+          parsed: partialParsed,
+          createdAt,
+        });
+        const db = await getDb();
+        db.data.sessions.unshift(currentSession);
+        await db.write();
+        sendSse('session_ready', { session: currentSession });
+      },
+      onPartialUpdate: async (updatedParsed) => {
+        currentSession = buildSessionFromParsed({
+          sessionId,
+          originalName: uploadedFile.originalname,
+          parsed: updatedParsed,
+          createdAt,
+        });
+        const db = await getDb();
+        const idx = db.data.sessions.findIndex((s) => s.id === sessionId);
+        if (idx !== -1) {
+          db.data.sessions[idx] = currentSession;
+        } else {
+          db.data.sessions.unshift(currentSession);
+        }
+        await db.write();
+        sendSse('questions_added', { session: currentSession });
+      },
+    });
+
+    currentSession = buildSessionFromParsed({
+      sessionId,
+      originalName: uploadedFile.originalname,
+      parsed: finalParsed,
+      createdAt,
+    });
+    const db = await getDb();
+    const idx = db.data.sessions.findIndex((s) => s.id === sessionId);
+    if (idx !== -1) {
+      db.data.sessions[idx] = currentSession;
+    } else {
+      db.data.sessions.unshift(currentSession);
+    }
+    await db.write();
+
+    sendSse('complete', { session: currentSession });
+    res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      handleApiError(res, err);
+    } else {
+      const formatted =
+        err instanceof MissingApiKeyError || err instanceof UnreadablePdfError
+          ? { error: err.message, code: err.code }
+          : formatGeminiError(err);
+      sendSse('error', {
+        error: formatted.error || formatted.message || 'PDF processing failed.',
+        code: formatted.code,
+      });
+      res.end();
+    }
   } finally {
     if (uploadedFile?.path) {
       await fs.unlink(uploadedFile.path).catch(() => {});

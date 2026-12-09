@@ -104,3 +104,17 @@ export interface TutorMessage {
   selectedText?: string;
   timestamp: string;
 }
+
+export interface AgentWorkerStatus {
+  index: number;
+  startPage: number;
+  endPage: number;
+  status: 'running' | 'done' | 'failed';
+  questionCount: number;
+}
+
+export interface MultiAgentStatus {
+  totalPages: number;
+  totalAgents: number;
+  agents: AgentWorkerStatus[];
+}

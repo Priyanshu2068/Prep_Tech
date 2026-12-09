@@ -26,6 +26,17 @@ import type {
 
 type AppView = 'dashboard' | 'session' | 'review';
 
+const PROGRESS_CACHE_KEY = 'preptech-progress-cache';
+
+function readCachedProgress(): ProgressSummary | null {
+  try {
+    const raw = localStorage.getItem(PROGRESS_CACHE_KEY);
+    return raw ? (JSON.parse(raw) as ProgressSummary) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('preptech-theme');
@@ -38,8 +49,9 @@ export function App() {
     hasApiKey: false,
     model: 'gemini-2.5-flash',
   });
-  const [progress, setProgress] = useState<ProgressSummary | null>(null);
+  const [progress, setProgress] = useState<ProgressSummary | null>(() => readCachedProgress());
   const [activeSession, setActiveSession] = useState<StudySession | null>(null);
+  const [isStreamingSession, setIsStreamingSession] = useState(false);
   const [activeQuestion, setActiveQuestion] = useState<Question | null>(null);
 
   // AI Tutor Drawer state
@@ -56,6 +68,19 @@ export function App() {
     localStorage.setItem('preptech-theme', theme);
   }, [theme]);
 
+  const saveProgress = useCallback((next: ProgressSummary | null) => {
+    setProgress(next);
+    try {
+      if (next) {
+        localStorage.setItem(PROGRESS_CACHE_KEY, JSON.stringify(next));
+      } else {
+        localStorage.removeItem(PROGRESS_CACHE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, []);
+
   const loadInitialData = useCallback(async () => {
     try {
       const [healthRes, progressRes] = await Promise.all([
@@ -63,11 +88,11 @@ export function App() {
         fetchProgress().catch(() => null),
       ]);
       if (healthRes) setHealth(healthRes);
-      if (progressRes) setProgress(progressRes);
+      if (progressRes) saveProgress(progressRes);
     } catch (err) {
       console.error('Failed to initialize app data:', err);
     }
-  }, []);
+  }, [saveProgress]);
 
   useEffect(() => {
     loadInitialData();
@@ -77,6 +102,7 @@ export function App() {
     try {
       const { session } = await fetchSessionById(sessionId);
       setActiveSession(session);
+      setIsStreamingSession(false);
       setView('session');
     } catch (err) {
       console.error('Failed to load session:', err);
@@ -85,20 +111,46 @@ export function App() {
 
   const handleSessionCreated = async (session: StudySession) => {
     setActiveSession(session);
+    setIsStreamingSession(false);
     setView('session');
     const updatedProgress = await fetchProgress().catch(() => null);
-    if (updatedProgress) setProgress(updatedProgress);
+    if (updatedProgress) saveProgress(updatedProgress);
   };
+
+  const handleStreamSessionReady = useCallback((session: StudySession) => {
+    setActiveSession(session);
+    setIsStreamingSession(true);
+    setView('session');
+  }, []);
+
+  const handleStreamQuestionsAdded = useCallback((session: StudySession) => {
+    setActiveSession((prev) => (prev?.id === session.id ? session : prev));
+  }, []);
+
+  const handleStreamComplete = useCallback(
+    async (session: StudySession) => {
+      setActiveSession((prev) => (prev?.id === session.id ? session : prev));
+      setIsStreamingSession(false);
+      const updatedProgress = await fetchProgress().catch(() => null);
+      if (updatedProgress) saveProgress(updatedProgress);
+    },
+    [saveProgress]
+  );
+
+  const handleStreamError = useCallback(() => {
+    setIsStreamingSession(false);
+  }, []);
 
   const handleDeleteSession = async (sessionId: string) => {
     try {
       await deleteSession(sessionId);
       if (activeSession?.id === sessionId) {
         setActiveSession(null);
+        setIsStreamingSession(false);
         setView('dashboard');
       }
       const updatedProgress = await fetchProgress().catch(() => null);
-      if (updatedProgress) setProgress(updatedProgress);
+      if (updatedProgress) saveProgress(updatedProgress);
     } catch (err) {
       console.error('Failed to delete session:', err);
     }
@@ -117,7 +169,7 @@ export function App() {
     toggleBookmarkOnly?: boolean;
   }) => {
     const { progress: nextProgress } = await updateProgress(payload);
-    setProgress(nextProgress);
+    saveProgress(nextProgress);
   };
 
   const handleAskGeminiSnippet = useCallback((snippet: string, q: Question) => {
@@ -207,6 +259,10 @@ export function App() {
             hasApiKey={health.hasApiKey}
             progress={progress}
             onSessionCreated={handleSessionCreated}
+            onStreamSessionReady={handleStreamSessionReady}
+            onStreamQuestionsAdded={handleStreamQuestionsAdded}
+            onStreamComplete={handleStreamComplete}
+            onStreamError={handleStreamError}
             onOpenSession={handleOpenSession}
             onDeleteSession={handleDeleteSession}
             onStartReviewQueue={() => setView('review')}
@@ -215,6 +271,7 @@ export function App() {
           <PracticeArena
             mode={view === 'review' ? 'review' : 'session'}
             session={activeSession}
+            isStreaming={isStreamingSession}
             reviewQueue={progress?.reviewQueue || []}
             attemptsByQuestionId={progress?.attemptsByQuestionId || {}}
             onBackToDashboard={() => {

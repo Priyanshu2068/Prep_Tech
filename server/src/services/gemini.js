@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type, createPartFromUri } from '@google/genai';
+import { GoogleGenAI, Type, createPartFromBase64, createPartFromUri } from '@google/genai';
 
 export const GEMINI_MODEL = 'gemini-2.5-flash';
 
@@ -39,7 +39,7 @@ function isTransientGeminiError(err) {
 /**
  * Retries transient Gemini 503/429 spikes with exponential backoff + jitter.
  */
-async function withGeminiRetry(fn, maxAttempts = 3) {
+export async function withGeminiRetry(fn, maxAttempts = 3) {
   let lastError;
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     try {
@@ -117,7 +117,7 @@ export function getGeminiClient() {
   return new GoogleGenAI({ apiKey });
 }
 
-const PDF_EXTRACTION_SCHEMA = {
+export const PDF_EXTRACTION_SCHEMA = {
   type: Type.OBJECT,
   properties: {
     isReadable: {
@@ -250,7 +250,7 @@ const SUBJECTIVE_EVAL_SCHEMA = {
 /**
  * Waits for an uploaded Gemini file to reach ACTIVE state before inference.
  */
-async function waitForFileActive(ai, initialFile) {
+export async function waitForFileActive(ai, initialFile) {
   let current = initialFile;
   if (current.state === 'ACTIVE') return current;
 
@@ -266,80 +266,35 @@ async function waitForFileActive(ai, initialFile) {
   return current;
 }
 
-/**
- * Uploads a local PDF to Gemini File API, runs structured extraction/generation,
- * and deletes the remote file afterward.
- */
-export async function processPdfWithGemini({ filePath, originalName }) {
-  const ai = getGeminiClient();
-  let uploadedFile = null;
-
-  try {
-    uploadedFile = await ai.files.upload({
-      file: filePath,
-      config: {
-        mimeType: 'application/pdf',
-        displayName: originalName,
-      },
-    });
-
-    const activeFile = await waitForFileActive(ai, uploadedFile);
-    const pdfPart = createPartFromUri(activeFile.uri, activeFile.mimeType || 'application/pdf');
-
-    const prompt = `You are an expert Computer Science professor preparing students for AKTU / MCA university exams and UGC NET CS competitive exams.
-
-Analyze the attached PDF carefully, including any diagrams, code snippets, mathematical formulas, and tables.
-
-First verify readability:
-- If the PDF is blank, corrupted, has no legible content, or is an unreadable scan, set "isReadable": false and explain why in "unreadableReason" with an empty questions array.
-
-Otherwise set "isReadable": true and classify the document into one of 3 cases:
-1. Case A ("MCQ_PAPER"): The PDF is a Previous Year Question Paper or MCQ test paper.
-   - Extract ALL MCQs verbatim (preserving code blocks in fenced markdown \`\`\`c, \`\`\`python, \`\`\`sql, etc., tables in Markdown, and math formulas clearly).
-   - Determine the exact 0-based "correctOptionIndex" (0 to 3) and provide 4 clean option strings in "options" (strip leading "A.", "(a)", etc.).
-   - Write a concise, accurate "shortExplanation". Set "modelAnswer": "" and "rubricPoints": [].
-2. Case B ("SUBJECTIVE_PAPER"): The PDF contains descriptive/open-ended university or model exam questions without MCQs.
-   - Extract the open-ended questions verbatim with "type": "SUBJECTIVE".
-   - Set "options": [], "correctOptionIndex": -1, "shortExplanation": "".
-   - Generate a well-structured Markdown "modelAnswer" and 3-5 concise "rubricPoints".
-3. Case C ("LECTURE_NOTES"): The PDF is lecture notes, slides, or a textbook chapter without exam questions.
-   - Extract the key topics and generate 6-10 high-yield, exam-oriented questions strictly grounded in the document: a mix of MCQs (type: "MCQ") and Descriptive questions (type: "SUBJECTIVE") appropriate for AKTU/MCA and UGC NET CS.
-   - Ensure every generated MCQ has 4 options, exact correctOptionIndex, and shortExplanation; and every SUBJECTIVE question has modelAnswer and rubricPoints.`;
-
-    const response = await withGeminiRetry(() =>
-      ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: [pdfPart, prompt],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: PDF_EXTRACTION_SCHEMA,
-          temperature: 0.2,
-          thinkingConfig: { thinkingBudget: 0 },
-        },
-      })
-    );
-
-    const rawText = response.text;
-    if (!rawText) {
-      throw new Error('Gemini returned an empty response while analyzing the PDF.');
-    }
-
-    const parsed = JSON.parse(rawText);
-    if (!parsed.isReadable || !Array.isArray(parsed.questions) || parsed.questions.length === 0) {
-      throw new UnreadablePdfError(
-        parsed.unreadableReason || 'No readable exam content or questions could be extracted from this PDF.'
-      );
-    }
-
-    return parsed;
-  } finally {
-    if (uploadedFile?.name) {
-      // Delete remote Gemini file in background so response isn't delayed
-      void ai.files.delete({ name: uploadedFile.name }).catch((cleanupErr) => {
-        console.warn('Warning: failed to delete remote Gemini file:', cleanupErr.message);
-      });
-    }
+export async function createPdfContentPart(ai, { buffer, filePath, displayName }) {
+  const MAX_INLINE_BYTES = 14 * 1024 * 1024;
+  if (buffer && buffer.length <= MAX_INLINE_BYTES) {
+    return {
+      part: createPartFromBase64(buffer.toString('base64'), 'application/pdf'),
+      cleanup: null,
+    };
   }
+
+  const uploadSource = filePath || new Blob([buffer], { type: 'application/pdf' });
+  const uploadedFile = await ai.files.upload({
+    file: uploadSource,
+    config: {
+      mimeType: 'application/pdf',
+      displayName,
+    },
+  });
+
+  const activeFile = await waitForFileActive(ai, uploadedFile);
+  return {
+    part: createPartFromUri(activeFile.uri, activeFile.mimeType || 'application/pdf'),
+    cleanup: () => {
+      if (uploadedFile?.name) {
+        void ai.files.delete({ name: uploadedFile.name }).catch((err) => {
+          console.warn('Warning: failed to delete remote Gemini file:', err.message);
+        });
+      }
+    },
+  };
 }
 
 /**

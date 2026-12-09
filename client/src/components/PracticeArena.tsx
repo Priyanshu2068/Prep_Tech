@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Filter,
+  Loader2,
   RotateCcw,
 } from 'lucide-react';
 import { useTextSelection } from '../hooks/useTextSelection';
@@ -22,6 +23,7 @@ import { SubjectiveCard } from './SubjectiveCard';
 interface PracticeArenaProps {
   mode: 'session' | 'review';
   session: StudySession | null;
+  isStreaming?: boolean;
   reviewQueue: ReviewQuestion[];
   attemptsByQuestionId: Record<string, ProgressEntry>;
   onBackToDashboard: () => void;
@@ -44,6 +46,7 @@ interface PracticeArenaProps {
 export function PracticeArena({
   mode,
   session,
+  isStreaming = false,
   reviewQueue,
   attemptsByQuestionId,
   onBackToDashboard,
@@ -144,9 +147,17 @@ export function PracticeArena({
           </button>
 
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
-              {title}
-            </h1>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {title}
+              </h1>
+              {isStreaming && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-indigo-500/30 bg-indigo-500/10 px-2.5 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>Syncing remaining pages...</span>
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               Highlight any text in a question or explanation to ask Gemini directly
             </p>
